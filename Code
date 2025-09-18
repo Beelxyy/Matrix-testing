@@ -1,0 +1,112 @@
+name: Node.js Multi-Version Workflow
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*.*.*'
+  pull_request:
+  schedule:
+    - cron: '0 0 * * *'  # Runs daily at midnight UTC
+  workflow_dispatch:
+    inputs:
+      skip_build_step:
+        description: 'Choose whether to skip the build process'
+        required: false
+        default: 'false'
+
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true  # Cancel previous runs on the same branch/ref
+
+jobs:
+  node_version_tests:
+    name: Run tests on Node.js version ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        version: [16, 18, 20]
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v3
+
+      - name: Setup Node.js ${{ matrix.version }}
+        uses: actions/setup-node@v3
+        with:
+          node-version: ${{ matrix.version }}
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Execute tests and save output
+        run: |
+          mkdir -p results
+          npm test | tee results/results-${{ matrix.version }}.txt
+
+      - name: Upload test logs as artifact
+        uses: actions/upload-artifact@v3
+        with:
+          name: test-logs-node-${{ matrix.version }}
+          path: results/
+
+  nightly_node_current_test:
+    name: Nightly test against latest Node.js
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule'
+
+    steps:
+      - name: Grab the latest code
+        uses: actions/checkout@v3
+
+      - name: Use latest Node.js (node:current)
+        uses: actions/setup-node@v3
+        with:
+          node-version: 'node'
+
+      - name: Dependencies install
+        run: npm ci
+
+      - name: Run the test suite
+        run: npm test
+
+  build_and_release:
+    name: Build project and prepare artifacts
+    runs-on: ubuntu-latest
+    needs: node_version_tests
+    if: >
+      github.event_name == 'push' &&
+      (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) &&
+      github.event.inputs.skip_build_step != 'true'
+
+    steps:
+      - name: Checkout codebase
+        uses: actions/checkout@v3
+
+      - name: Setup Node.js v18 environment
+        uses: actions/setup-node@v3
+        with:
+          node-version: 18
+
+      - name: Retrieve test log artifacts
+        uses: actions/download-artifact@v3
+        with:
+          name: test-logs-node-16
+          path: ./results-16
+
+      - uses: actions/download-artifact@v3
+        with:
+          name: test-logs-node-18
+          path: ./results-18
+
+      - uses: actions/download-artifact@v3
+        with:
+          name: test-logs-node-20
+          path: ./results-20
+
+      - name: Merge test outputs into single file
+        run: |
+          echo "=== Consolidated Test Results ===" > combined-test-results.txt
+          cat ./results-16/results-16.txt >> combined-test-results.txt || true
+          cat ./results-18/results-18.txt >> combined-test-results.txt
